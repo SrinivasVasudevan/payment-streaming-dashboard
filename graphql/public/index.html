@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Payment Streaming Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; background: #f7f9fc; color: #222; }
+    h1 { margin-bottom: 8px; }
+    .sub { color: #666; margin-bottom: 24px; }
+    .cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 24px; }
+    .card { background: white; border-radius: 10px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+    .card h3 { margin: 0 0 8px; font-size: 14px; color: #666; }
+    .card p { margin: 0; font-size: 24px; font-weight: bold; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; }
+    .panel { background: white; border-radius: 10px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { border-bottom: 1px solid #eee; text-align: left; padding: 8px; }
+    .status-approved { color: green; font-weight: bold; }
+    .status-declined { color: crimson; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Payment Streaming Dashboard</h1>
+  <div class="sub">Kafka → Spark → Redis → GraphQL → Browser</div>
+
+  <div class="cards">
+    <div class="card"><h3>Total Volume</h3><p id="totalVolume">$0</p></div>
+    <div class="card"><h3>Total Count</h3><p id="totalCount">0</p></div>
+    <div class="card"><h3>Approved</h3><p id="approvedCount">0</p></div>
+    <div class="card"><h3>Declined</h3><p id="declinedCount">0</p></div>
+    <div class="card"><h3>Suspicious</h3><p id="suspiciousCount">0</p></div>
+  </div>
+
+  <div class="row">
+    <div class="panel">
+      <h3>Top Users</h3>
+      <canvas id="usersChart"></canvas>
+    </div>
+    <div class="panel">
+      <h3>Top Merchants</h3>
+      <canvas id="merchantsChart"></canvas>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h3>Recent Transactions</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Payment ID</th>
+          <th>User</th>
+          <th>Merchant</th>
+          <th>Amount</th>
+          <th>Status</th>
+          <th>Suspicious</th>
+          <th>Time</th>
+        </tr>
+      </thead>
+      <tbody id="recentBody"></tbody>
+    </table>
+  </div>
+
+  <script type="module">
+    import { createClient } from "https://cdn.jsdelivr.net/npm/graphql-ws/+esm";
+
+    const GRAPHQL_HTTP = `${window.location.origin}/graphql`;
+    const GRAPHQL_WS = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/graphql`;
+
+    const USERS_QUERY = `
+      query {
+        stats {
+          totalVolume
+          totalCount
+          approvedCount
+          declinedCount
+          suspiciousCount
+        }
+        topUsers(limit: 10) {
+          userId
+          total
+        }
+        topMerchants(limit: 10) {
+          merchant
+          total
+        }
+        recentTransactions(limit: 20) {
+          paymentId
+          userId
+          merchant
+          amount
+          currency
+          status
+          country
+          paymentMethod
+          eventTime
+          isSuspicious
+        }
+      }
+    `;
+
+    const STATS_SUB = `
+      subscription {
+        statsUpdated {
+          totalVolume
+          totalCount
+          approvedCount
+          declinedCount
+          suspiciousCount
+        }
+      }
+    `;
+
+    async function gql(query) {
+      const res = await fetch(GRAPHQL_HTTP, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query })
+      });
+      const json = await res.json();
+      return json.data;
+    }
+
+    const usersChart = new Chart(document.getElementById("usersChart"), {
+      type: "bar",
+      data: { labels: [], datasets: [{ label: "Spend", data: [] }] }
+    });
+
+    const merchantsChart = new Chart(document.getElementById("merchantsChart"), {
+      type: "bar",
+      data: { labels: [], datasets: [{ label: "Volume", data: [] }] }
+    });
+
+    function renderStats(stats) {
+      document.getElementById("totalVolume").innerText = `$${stats.totalVolume.toFixed(2)}`;
+      document.getElementById("totalCount").innerText = stats.totalCount;
+      document.getElementById("approvedCount").innerText = stats.approvedCount;
+      document.getElementById("declinedCount").innerText = stats.declinedCount;
+      document.getElementById("suspiciousCount").innerText = stats.suspiciousCount;
+    }
+
+    function renderUsers(users) {
+      usersChart.data.labels = users.map(x => x.userId);
+      usersChart.data.datasets[0].data = users.map(x => x.total);
+      usersChart.update();
+    }
+
+    function renderMerchants(merchants) {
+      merchantsChart.data.labels = merchants.map(x => x.merchant);
+      merchantsChart.data.datasets[0].data = merchants.map(x => x.total);
+      merchantsChart.update();
+    }
+
+    function renderRecent(rows) {
+      const tbody = document.getElementById("recentBody");
+      tbody.innerHTML = rows.map(r => `
+        <tr>
+          <td>${r.paymentId}</td>
+          <td>${r.userId}</td>
+          <td>${r.merchant}</td>
+          <td>${r.amount.toFixed(2)} ${r.currency}</td>
+          <td class="status-${r.status.toLowerCase()}">${r.status}</td>
+          <td>${r.isSuspicious ? "Yes" : "No"}</td>
+          <td>${new Date(r.eventTime).toLocaleTimeString()}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function refreshAll() {
+      const data = await gql(USERS_QUERY);
+      renderStats(data.stats);
+      renderUsers(data.topUsers);
+      renderMerchants(data.topMerchants);
+      renderRecent(data.recentTransactions);
+    }
+
+    await refreshAll();
+
+    const wsClient = createClient({ url: GRAPHQL_WS });
+
+    wsClient.subscribe(
+      { query: STATS_SUB },
+      {
+        next: async () => {
+          await refreshAll();
+        },
+        error: (err) => console.error("Subscription error", err),
+        complete: () => console.log("Subscription completed")
+      }
+    );
+  </script>
+</body>
+</html>
