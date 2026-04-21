@@ -14,54 +14,55 @@ Slop project to test the tech.
 
 ---
 
-## Project Structure
-
-payment-streaming-dashboard/
-│
-├── graphql/
-├── infra/
-├── producer/
-├── spark/
-├── scripts/
-└── README.md
-
----
-
 ## Setup & Run (Local)
 
 1. Clone the repo
+``` 
 git clone https://github.com/your-username/payment-streaming-dashboard.git
 cd payment-streaming-dashboard
+ ```
 
 2. Start infrastructure
+``` 
 docker-compose up -d
+ ```
 
 3. Create Kafka topic
-docker exec -it kafka kafka-topics.sh --create --topic payments --bootstrap-server localhost:9092
+``` 
+docker exec -it kafka kafka-topics.sh --create --topic payments --bootstrap-server localhost:9092 
+ ```
 
 4. Run producer
+```
 cd producer
 npm install
 node producer.js
+```
 
 5. Run Spark job
+```
 cd spark
 spark-submit streaming_job.py
+```
 
 6. Start GraphQL API
+```
 cd api
 npm install
 npm run dev
+```
 
 7. Start dashboard
+```
 cd dashboard
 npm install
 npm start
+```
 
 ---
 
 ## GraphQL Schema
-
+```
 type DashboardStats {
   totalVolume: Float!
   totalCount: Int!
@@ -83,7 +84,7 @@ type Query {
 type Subscription {
   statsUpdated: DashboardStats!
 }
-
+```
 ---
 
 ## Data Flow
